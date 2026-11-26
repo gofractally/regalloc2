@@ -643,6 +643,9 @@ pub struct Env<'a, F: Function> {
     pub func: &'a F,
     pub env: &'a MachineEnv,
     pub ctx: &'a mut Ctx,
+    /// Set by the embedder to abandon this allocation; see
+    /// `run_with_ctx_cancellable`.
+    pub cancel: &'a core::sync::atomic::AtomicBool,
 }
 
 impl<'a, F: Function> Deref for Env<'a, F> {
@@ -660,6 +663,22 @@ impl<'a, F: Function> DerefMut for Env<'a, F> {
 }
 
 impl<'a, F: Function> Env<'a, F> {
+    /// Returns `Err(RegAllocError::Cancelled)` if the embedder asked for
+    /// this allocation to stop. One relaxed load; called between phases and
+    /// from the long loops, never from inside a sort.
+    #[inline(always)]
+    pub fn check_cancel(&self) -> Result<(), crate::RegAllocError> {
+        #[cfg(feature = "fuzzing")]
+        if crate::fuzzing::cancel::countdown_expired() {
+            return Err(crate::RegAllocError::Cancelled);
+        }
+        if self.cancel.load(core::sync::atomic::Ordering::Relaxed) {
+            Err(crate::RegAllocError::Cancelled)
+        } else {
+            Ok(())
+        }
+    }
+
     /// Get the VReg (with bundled RegClass) from a vreg index.
     #[inline]
     pub fn vreg(&self, index: VRegIndex) -> VReg {

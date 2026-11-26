@@ -256,10 +256,11 @@ impl<'a, F: Function> Env<'a, F> {
         true
     }
 
-    pub fn merge_vreg_bundles(&mut self) {
+    pub fn merge_vreg_bundles(&mut self) -> Result<(), crate::RegAllocError> {
         // Create a bundle for every vreg, initially.
         trace!("merge_vreg_bundles: creating vreg bundles");
         for vreg in 0..self.vregs.len() {
+            self.check_cancel()?;
             let vreg = VRegIndex::new(vreg);
             if self.vregs[vreg].ranges.is_empty() {
                 continue;
@@ -363,6 +364,9 @@ impl<'a, F: Function> Env<'a, F> {
 
         // Attempt to merge blockparams with their inputs.
         for i in 0..self.blockparam_outs.len() {
+            if i % 1024 == 0 {
+                self.check_cancel()?;
+            }
             let BlockparamOut {
                 from_vreg, to_vreg, ..
             } = self.blockparam_outs[i];
@@ -384,6 +388,7 @@ impl<'a, F: Function> Env<'a, F> {
         }
 
         trace!("done merging bundles");
+        Ok(())
     }
 
     pub fn compute_bundle_prio(&self, bundle: LiveBundleIndex) -> u32 {

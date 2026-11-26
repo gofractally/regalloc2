@@ -292,6 +292,7 @@ impl<'a, F: Function> Env<'a, F> {
         }
 
         while let Some(block) = workqueue.pop_front() {
+            self.check_cancel()?;
             workqueue_set.remove(&block);
             let insns = self.func.block_insns(block);
 
@@ -385,6 +386,7 @@ impl<'a, F: Function> Env<'a, F> {
         let mut operand_rewrites = core::mem::take(&mut self.ctx.scratch_operand_rewrites);
 
         for i in (0..self.func.num_blocks()).rev() {
+            self.check_cancel()?;
             let block = Block::new(i);
             let insns = self.func.block_insns(block);
 
@@ -759,8 +761,12 @@ impl<'a, F: Function> Env<'a, F> {
             debug_assert!(range.uses.windows(2).all(|win| win[0].pos <= win[1].pos));
         }
 
+        // A sort cannot be left half-way, so the flag is read around each.
+        self.check_cancel()?;
         self.blockparam_ins.sort_unstable_by_key(|x| x.key());
+        self.check_cancel()?;
         self.blockparam_outs.sort_unstable_by_key(|x| x.key());
+        self.check_cancel()?;
 
         self.output.stats.initial_liverange_count = self.ranges.len();
         self.output.stats.blockparam_ins_count = self.blockparam_ins.len();

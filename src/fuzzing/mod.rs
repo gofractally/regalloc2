@@ -3,6 +3,7 @@
  * exception. See `LICENSE` for details.
  */
 
+pub mod cancel;
 pub mod domtree;
 pub mod fastalloc;
 pub mod func;

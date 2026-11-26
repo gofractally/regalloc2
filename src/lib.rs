@@ -38,6 +38,7 @@ macro_rules! trace_enabled {
 use alloc::rc::Rc;
 use allocator_api2::vec::Vec as Vec2;
 use core::ops::Deref as _;
+use core::sync::atomic::{AtomicBool, Ordering};
 use core::{hash::BuildHasherDefault, iter::FromIterator};
 use rustc_hash::FxHasher;
 type FxHashMap<K, V> = hashbrown::HashMap<K, V, BuildHasherDefault<FxHasher>>;
@@ -1679,6 +1680,10 @@ pub enum RegAllocError {
     /// Too many operands on a single instruction (beyond limit of
     /// 2^16 - 1).
     TooManyOperands,
+    /// The allocation was abandoned because the cancellation flag given
+    /// to [`run_with_ctx_cancellable`] was set. Nothing is wrong with the
+    /// input; `Ctx::output` is unspecified, and the `Ctx` may be reused.
+    Cancelled,
 }
 
 impl core::fmt::Display for RegAllocError {
@@ -1716,9 +1721,43 @@ pub fn run_with_ctx<'a, F: Function>(
     options: &RegallocOptions,
     ctx: &'a mut Ctx,
 ) -> Result<&'a Output, RegAllocError> {
+    run_with_ctx_cancellable(func, env, options, ctx, &NEVER_CANCELLED)
+}
+
+/// A flag that is never set, for the entry points without cancellation.
+static NEVER_CANCELLED: AtomicBool = AtomicBool::new(false);
+
+/// Like [`run_with_ctx`], but gives up with [`RegAllocError::Cancelled`]
+/// soon after `cancel` is set (by any thread, with any ordering).
+///
+/// The backtracking allocator reads the flag (one relaxed load) between its
+/// phases and once per iteration, or once per few thousand iterations, of
+/// its longer loops. It is not read inside the three large sorts, which
+/// bound how promptly a set flag is noticed on very large inputs. The
+/// single-pass allocator reads it only before it starts.
+///
+/// A run whose flag is never set does exactly what [`run_with_ctx`] does.
+/// After a cancelled run `ctx` can be passed to another run as usual.
+pub fn run_with_ctx_cancellable<'a, F: Function>(
+    func: &F,
+    env: &MachineEnv,
+    options: &RegallocOptions,
+    ctx: &'a mut Ctx,
+    cancel: &AtomicBool,
+) -> Result<&'a Output, RegAllocError> {
     match options.algorithm {
-        Algorithm::Ion => ion::run(func, env, ctx, options.verbose_log, options.validate_ssa)?,
+        Algorithm::Ion => ion::run(
+            func,
+            env,
+            ctx,
+            options.verbose_log,
+            options.validate_ssa,
+            cancel,
+        )?,
         Algorithm::Fastalloc => {
+            if cancel.load(Ordering::Relaxed) {
+                return Err(RegAllocError::Cancelled);
+            }
             ctx.output = fastalloc::run(func, env, options.verbose_log, options.validate_ssa)?
         }
     }

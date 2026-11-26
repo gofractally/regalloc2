@@ -19,10 +19,11 @@ use super::{
 use crate::{Allocation, Function, SpillSlot};
 
 impl<'a, F: Function> Env<'a, F> {
-    pub fn try_allocating_regs_for_spilled_bundles(&mut self) {
+    pub fn try_allocating_regs_for_spilled_bundles(&mut self) -> Result<(), crate::RegAllocError> {
         trace!("allocating regs for spilled bundles");
         let mut scratch = core::mem::take(&mut self.ctx.scratch_conflicts);
         for i in 0..self.ctx.spilled_bundles.len() {
+            self.check_cancel()?;
             let bundle = self.ctx.spilled_bundles[i]; // don't borrow self
 
             if self.ctx.bundles[bundle].ranges.is_empty() {
@@ -65,6 +66,7 @@ impl<'a, F: Function> Env<'a, F> {
             }
         }
         self.ctx.scratch_conflicts = scratch;
+        Ok(())
     }
 
     pub fn spillslot_can_fit_spillset(
@@ -95,10 +97,11 @@ impl<'a, F: Function> Env<'a, F> {
         debug_assert!(res.is_none());
     }
 
-    pub fn allocate_spillslots(&mut self) {
+    pub fn allocate_spillslots(&mut self) -> Result<(), crate::RegAllocError> {
         const MAX_ATTEMPTS: usize = 10;
 
         for spillset in 0..self.ctx.spillsets.len() {
+            self.check_cancel()?;
             trace!("allocate spillslot: {}", spillset);
             let spillset = SpillSetIndex::new(spillset);
             if !self.ctx.spillsets[spillset].required {
@@ -154,6 +157,7 @@ impl<'a, F: Function> Env<'a, F> {
         }
 
         trace!("spillslot allocator done");
+        Ok(())
     }
 
     pub fn allocate_spillslot(&mut self, size: u32) -> Allocation {

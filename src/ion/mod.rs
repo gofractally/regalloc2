@@ -36,7 +36,12 @@ pub(crate) mod moves;
 pub(crate) mod spill;
 
 impl<'a, F: Function> Env<'a, F> {
-    pub(crate) fn new(func: &'a F, env: &'a MachineEnv, ctx: &'a mut Ctx) -> Self {
+    pub(crate) fn new(
+        func: &'a F,
+        env: &'a MachineEnv,
+        ctx: &'a mut Ctx,
+        cancel: &'a core::sync::atomic::AtomicBool,
+    ) -> Self {
         let ninstrs = func.num_insts();
         let nblocks = func.num_blocks();
 
@@ -77,16 +82,25 @@ impl<'a, F: Function> Env<'a, F> {
         ctx.output.edits.clear();
         ctx.output.stats = Stats::default();
 
-        Self { func, env, ctx }
+        Self {
+            func,
+            env,
+            ctx,
+            cancel,
+        }
     }
 
     pub(crate) fn init(&mut self) -> Result<(), RegAllocError> {
         self.create_pregs_and_vregs();
+        self.check_cancel()?;
         self.compute_liveness()?;
+        self.check_cancel()?;
         self.build_liveranges()?;
         self.fixup_multi_fixed_vregs();
-        self.merge_vreg_bundles();
+        self.check_cancel()?;
+        self.merge_vreg_bundles()?;
         self.queue_bundles();
+        self.check_cancel()?;
         if trace_enabled!() {
             self.dump_state();
         }
@@ -95,13 +109,13 @@ impl<'a, F: Function> Env<'a, F> {
 
     pub(crate) fn run(&mut self) -> Result<Edits, RegAllocError> {
         self.process_bundles()?;
-        self.try_allocating_regs_for_spilled_bundles();
-        self.allocate_spillslots();
+        self.try_allocating_regs_for_spilled_bundles()?;
+        self.allocate_spillslots()?;
         if trace_enabled!() {
             self.dump_state();
         }
-        let moves = self.apply_allocations_and_insert_moves();
-        Ok(self.resolve_inserted_moves(moves))
+        let moves = self.apply_allocations_and_insert_moves()?;
+        self.resolve_inserted_moves(moves)
     }
 }
 
@@ -111,6 +125,7 @@ pub fn run<F: Function>(
     ctx: &mut Ctx,
     enable_annotations: bool,
     enable_ssa_checker: bool,
+    cancel: &core::sync::atomic::AtomicBool,
 ) -> Result<(), RegAllocError> {
     ctx.cfginfo.init(func, &mut ctx.cfginfo_ctx)?;
 
@@ -119,7 +134,8 @@ pub fn run<F: Function>(
     }
 
     ctx.annotations_enabled = enable_annotations;
-    let mut env = Env::new(func, mach_env, ctx);
+    let mut env = Env::new(func, mach_env, ctx, cancel);
+    env.check_cancel()?;
     env.init()?;
 
     let mut edits = env.run()?;

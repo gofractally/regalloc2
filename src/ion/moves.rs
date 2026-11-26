@@ -73,7 +73,9 @@ impl<'a, F: Function> Env<'a, F> {
         }
     }
 
-    pub fn apply_allocations_and_insert_moves(&mut self) -> InsertedMoves {
+    pub fn apply_allocations_and_insert_moves(
+        &mut self,
+    ) -> Result<InsertedMoves, crate::RegAllocError> {
         trace!("apply_allocations_and_insert_moves");
         trace!("blockparam_ins: {:?}", self.blockparam_ins);
         trace!("blockparam_outs: {:?}", self.blockparam_outs);
@@ -299,6 +301,7 @@ impl<'a, F: Function> Env<'a, F> {
             }
             let mut prev = PrevBuffer::new(blockparam_in_idx);
             for range_idx in 0..self.vregs[vreg].ranges.len() {
+                self.check_cancel()?;
                 let entry = self.vregs[vreg].ranges[range_idx];
                 let alloc = self.get_alloc_for_range(entry.index);
                 let range = entry.range;
@@ -393,6 +396,10 @@ impl<'a, F: Function> Env<'a, F> {
                     if range.to < self.cfginfo.block_exit[block.index()].next() {
                         break;
                     }
+                    // One range can cover every block of the function, and
+                    // one block can have a blockparam record for every
+                    // vreg, so the flag is read per block, not per range.
+                    self.check_cancel()?;
                     trace!("examining block with end in range: block{}", block.index());
 
                     match inter_block_sources.entry(block) {
@@ -494,6 +501,7 @@ impl<'a, F: Function> Env<'a, F> {
                     if self.cfginfo.block_entry[block.index()] >= range.to {
                         break;
                     }
+                    self.check_cancel()?;
 
                     // Add half-moves for blockparam inputs.
                     trace!(
@@ -579,6 +587,11 @@ impl<'a, F: Function> Env<'a, F> {
 
                 // Scan over def/uses and apply allocations.
                 for use_idx in 0..self.ranges[entry.index].uses.len() {
+                    // One value passed as a block argument on every edge
+                    // has a use per (edge, parameter) pair in one range.
+                    if use_idx % 4096 == 0 {
+                        self.check_cancel()?;
+                    }
                     let usedata = self.ranges[entry.index].uses[use_idx];
                     trace!("applying to use: {:?}", usedata);
                     debug_assert!(range.contains_point(usedata.pos));
@@ -671,7 +684,10 @@ impl<'a, F: Function> Env<'a, F> {
             self.output.stats.halfmoves_count += block_param_dests.len();
 
             trace!("processing block-param moves");
-            for dest in block_param_dests {
+            for (n, dest) in block_param_dests.into_iter().enumerate() {
+                if n % 4096 == 0 {
+                    self.check_cancel()?;
+                }
                 let src = dest.source();
                 let src_alloc = block_param_sources.get(&src).unwrap();
                 let (pos, prio) = choose_move_location(self, dest.from_block, dest.to_block);
@@ -790,16 +806,21 @@ impl<'a, F: Function> Env<'a, F> {
         // invariant to the client.
         self.output.debug_locations.sort_unstable();
 
-        inserted_moves
+        Ok(inserted_moves)
     }
 
-    pub fn resolve_inserted_moves(&mut self, mut inserted_moves: InsertedMoves) -> Edits {
+    pub fn resolve_inserted_moves(
+        &mut self,
+        mut inserted_moves: InsertedMoves,
+    ) -> Result<Edits, crate::RegAllocError> {
         // For each program point, gather all moves together. Then
         // resolve (see cases below).
         let mut i = 0;
+        self.check_cancel()?;
         inserted_moves
             .moves
             .sort_unstable_by_key(|m| m.pos_prio.key());
+        self.check_cancel()?;
 
         // Redundant-move elimination state tracker.
         let mut redundant_moves = RedundantMoveEliminator::default();
@@ -856,6 +877,7 @@ impl<'a, F: Function> Env<'a, F> {
         let mut edits = Edits::with_capacity(self.func.num_insts());
 
         while i < inserted_moves.moves.len() {
+            self.check_cancel()?;
             let start = i;
             let pos_prio = inserted_moves.moves[i].pos_prio;
             while i < inserted_moves.moves.len() && inserted_moves.moves[i].pos_prio == pos_prio {
@@ -1022,6 +1044,6 @@ impl<'a, F: Function> Env<'a, F> {
             }
         }
 
-        edits
+        Ok(edits)
     }
 }
